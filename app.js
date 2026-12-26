@@ -1,0 +1,59 @@
+const D=window.QUIZ_DATA,app=document.getElementById('app');
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},set(k,v){localStorage.setItem(k,JSON.stringify(v))}};
+let session=null,timer=null;
+const allQ=()=>D.subjects.flatMap(s=>s.units.flatMap(u=>u.questions.map(q=>({...q,subject:s.subject,unit:u.unit}))));
+const shuffle=a=>a.map(x=>[Math.random(),x]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
+function home(){
+ clearInterval(timer);session=null;
+ const drafts=store.get('drafts',{}),mistakes=store.get('mistakes',[]),today=new Date().toISOString().slice(0,10);
+ const plan=D.exam_plan.find(p=>p.date===today)||D.exam_plan.find(p=>p.date>today);
+ let h=`<section class="card"><h2>خطة اليوم</h2><p>${plan?esc(plan.day+' '+plan.date+' — '+plan.task):'راجع أخطاءك'}</p><p class="meta">أسئلة قابلة للحل: ${allQ().length}</p><div class="row"><button onclick="startMock()">امتحان شامل مؤقت</button><button class="secondary" onclick="startMistakes()" ${mistakes.length?'':'disabled'}>إعادة الغلطات (${mistakes.length})</button></div></section>`;
+ const ds=Object.values(drafts);
+ if(ds.length)h+=`<section class="card"><h2>استكمال</h2>${ds.map(d=>`<div class="row"><span>${esc(d.title)} — ${Object.keys(d.answers).length}/${d.questions.length}</span><button onclick="resume('${d.id}')">استكمال</button><button class="warn" onclick="delDraft('${d.id}')">حذف</button></div>`).join('')}</section>`;
+ D.subjects.forEach((s,si)=>{h+=`<section class="card"><h2>${esc(s.subject)} (${s.units.reduce((a,u)=>a+u.questions.length,0)})</h2>`+s.units.map((u,ui)=>`<div><b>${esc(u.unit)}</b> <span class="meta">${u.questions.length} سؤال</span><div class="row">${[10,20,0].map(n=>`<button class="secondary" onclick="startUnit(${si},${ui},${n})">${n||'الكل'}</button>`).join('')}</div></div>`).join('')+'</section>'});
+ app.innerHTML=h;
+}
+function makeSession(title,qs,seconds=0){session={id:'s'+Date.now(),title,questions:qs,answers:{},i:0,started:Date.now(),seconds,submitted:false};saveDraft();renderQ();startTimer()}
+window.startUnit=(si,ui,n)=>{const s=D.subjects[si],u=s.units[ui];let qs=shuffle(u.questions.map(q=>({...q,subject:s.subject,unit:u.unit})));if(n)qs=qs.slice(0,n);makeSession(s.subject+' — '+u.unit,qs)};
+window.startMock=()=>makeSession('امتحان شامل',shuffle(allQ()).slice(0,30),45*60);
+window.startMistakes=()=>{const ids=new Set(store.get('mistakes',[]));makeSession('إعادة الغلطات',shuffle(allQ().filter(q=>ids.has(q.id))))};
+window.resume=id=>{session=store.get('drafts',{})[id];renderQ();startTimer()};
+window.delDraft=id=>{const d=store.get('drafts',{});delete d[id];store.set('drafts',d);home()};
+function saveDraft(){if(!session||session.submitted)return;const d=store.get('drafts',{});d[session.id]=session;store.set('drafts',d)}
+function startTimer(){clearInterval(timer);timer=setInterval(()=>{const e=$('#timer');if(!e)return;const left=session.seconds?session.seconds-Math.floor((Date.now()-session.started)/1000):Math.floor((Date.now()-session.started)/1000);e.textContent=(session.seconds?'المتبقي ':'الوقت ')+Math.max(0,Math.floor(left/60))+':'+String(Math.max(0,left%60)).padStart(2,'0');if(session.seconds&&left<=0)submit()},1000)}
+function renderQ(){
+ const q=session.questions[session.i],ans=session.answers[q.id]||'';
+ app.innerHTML=`<section class="card"><div class="row"><button class="secondary" onclick="home()">الرئيسية</button><b>${esc(session.title)}</b><span id="timer"></span></div><div class="progress"><i style="width:${(session.i+1)/session.questions.length*100}%"></i></div><p class="meta">سؤال ${session.i+1} من ${session.questions.length} • ${esc(q.subject)} • ${esc(q.lesson||'')} • ${q.type==='mcq'?'اختيار من متعدد':'مقالي'}</p>
+ ${q.passage?`<div class="passage"><b>${esc(q.passage_title||'النص')}</b>\n${esc(q.passage)}</div>`:''}${q.image_note?`<div class="passage">وصف الشكل: ${esc(q.image_note)}</div>`:''}
+ <h2 dir="auto">${esc(q.text)}</h2><div class="row"><button class="secondary" onclick="readAloud()">اقرأ لي السؤال</button>${q.type!=='mcq'?'<button class="secondary" onclick="dictate()">إجابة بالصوت</button>':''}</div>
+ ${q.type==='mcq'?q.options.map(o=>`<button class="opt ${ans===o?'sel':''}" onclick="answerMCQ(this)" data-v="${esc(o)}">${esc(o)}</button>`).join(''):`<textarea id="essay" rows="5" placeholder="اكتب إجابتك هنا">${esc(ans)}</textarea>`}
+ <div class="row"><button class="secondary" onclick="move(-1)" ${session.i?'':'disabled'}>السابق</button><button onclick="move(1)" ${session.i<session.questions.length-1?'':'disabled'}>التالي</button><button class="warn" onclick="review()">مراجعة وتسليم</button></div>
+ <h3>شبكة الأسئلة</h3><div class="grid">${session.questions.map((x,i)=>`<button class="${session.answers[x.id]?'done':''} ${i===session.i?'current':''}" onclick="jump(${i})">${i+1}</button>`).join('')}</div></section>`;
+ const ta=$('#essay');if(ta)ta.oninput=()=>{session.answers[q.id]=ta.value;saveDraft()};
+}
+function capture(){const ta=$('#essay');if(ta)session.answers[session.questions[session.i].id]=ta.value;saveDraft()}
+window.answerMCQ=b=>{session.answers[session.questions[session.i].id]=b.dataset.v;saveDraft();renderQ()};
+window.move=d=>{capture();session.i=Math.min(session.questions.length-1,Math.max(0,session.i+d));saveDraft();renderQ()};
+window.jump=i=>{capture();session.i=i;saveDraft();renderQ()};
+window.readAloud=()=>{const q=session.questions[session.i];if(!('speechSynthesis' in window))return alert('المتصفح لا يدعم القراءة الصوتية');const u=new SpeechSynthesisUtterance((q.passage?q.passage+'. ':'')+q.text);u.lang=/[A-Za-z]{4}/.test(q.text)&&!/[\u0600-\u06FF]/.test(q.text)?'en-US':'ar-EG';speechSynthesis.cancel();speechSynthesis.speak(u)};
+window.dictate=()=>{const R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R)return alert('الإملاء الصوتي غير مدعوم هنا، استخدم ميكروفون الكيبورد');const r=new R();r.lang='ar-EG';r.onresult=e=>{const ta=$('#essay');ta.value+=(ta.value?' ':'')+e.results[0][0].transcript;capture()};r.onerror=()=>alert('تعذر الإملاء الصوتي');r.start()};
+window.review=()=>{capture();const un=session.questions.filter(q=>!String(session.answers[q.id]||'').trim()).length;app.innerHTML=`<section class="card"><h2>مراجعة قبل التسليم</h2><p>${un?`لسه ${un} سؤال من غير إجابة.`:'جاوبت كل الأسئلة.'} بعد التسليم مش هتقدر تعدل.</p>${session.questions.map((q,i)=>`<p><button class="secondary" onclick="jump(${i})">${i+1}</button> ${esc(q.text)}<br><b>${esc(session.answers[q.id]||'لسه ما جاوبتش')}</b></p>`).join('')}<button onclick="submit()">تسليم نهائي</button> <button class="secondary" onclick="renderQ()">رجوع للحل</button></section>`};
+function norm(s){return String(s||'').toLowerCase().replace(/[ً-ٰٟ]/g,'').replace(/[إأآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي').replace(/[^a-z0-9\u0600-\u06FF ]/g,' ').split(/\s+/).filter(w=>w.length>2)}
+function gradeEssay(q,ans){if(!String(ans||'').trim())return{ok:false,reason:'إجابة فاضية'};const model=new Set(norm(q.answer)),mine=new Set(norm(ans));const nums=s=>String(s).match(/\d+(?:\.\d+)?/g)||[];const mn=nums(q.answer),an=nums(ans);if(mn.length&&mn.some(n=>!an.includes(n)))return{ok:false,reason:'الأرقام المطلوبة مش كاملة: '+mn.join('، ')};const hit=[...model].filter(w=>mine.has(w)).length;const ratio=model.size?hit/model.size:0;return ratio>=0.45?{ok:true,reason:'فيها أهم نقاط نموذج الإجابة ('+Math.round(ratio*100)+'%)'}:{ok:false,reason:'ناقصها نقاط أساسية من نموذج الإجابة ('+Math.round(ratio*100)+'%)'}}
+window.submit=()=>{capture();session.submitted=true;clearInterval(timer);const mcq=session.questions.filter(q=>q.type==='mcq'),correct=mcq.filter(q=>session.answers[q.id]===q.answer).length;const results=store.get('results',[]);const result={id:session.id,title:session.title,date:new Date().toISOString(),questions:session.questions,answers:session.answers,mcqCorrect:correct,mcqTotal:mcq.length,grades:{}};session.questions.filter(q=>q.type!=='mcq').forEach(q=>result.grades[q.id]=gradeEssay(q,session.answers[q.id]));results.unshift(result);store.set('results',results.slice(0,50));let mistakes=new Set(store.get('mistakes',[]));session.questions.forEach(q=>{const bad=q.type==='mcq'?session.answers[q.id]!==q.answer:!result.grades[q.id].ok;bad?mistakes.add(q.id):mistakes.delete(q.id)});store.set('mistakes',[...mistakes]);const d=store.get('drafts',{});delete d[session.id];store.set('drafts',d);
+ const msg=`نتيجة عبدالرحمن في ${session.title}: اختيار من متعدد ${correct}/${mcq.length}. المقالي هيتصحح لما بابا يفتح وضع ولي الأمر.`;
+ app.innerHTML=`<section class="card"><h2>تم التسليم</h2><p>نتيجة الاختيار من متعدد: <b>${correct}/${mcq.length}</b></p><p>الأسئلة المقالية هتظهر نتيجتها لبابا في وضع ولي الأمر.</p><div class="row"><a href="https://wa.me/201200082181?text=${encodeURIComponent(msg)}" target="_blank"><button>ابعت النتيجة لبابا</button></a><button class="secondary" onclick="home()">الرئيسية</button></div></section>`};
+function parent(){
+ const pin=store.get('parentPin','');
+ if(!pin){app.innerHTML=`<section class="card"><h2>إنشاء رقم سري لولي الأمر</h2><p>أول مرة بس. خليه معاك يا محمد، لأن اللي يفتح الأول هو اللي هيعينه.</p><input id="pin" type="password" inputmode="numeric" placeholder="4 أرقام أو أكثر"><button onclick="setPin()">حفظ</button></section>`;return}
+ app.innerHTML=`<section class="card"><h2>وضع ولي الأمر</h2><input id="pin" type="password" inputmode="numeric" placeholder="الرقم السري"><button onclick="openParent()">فتح</button> <button class="secondary" onclick="home()">رجوع</button></section>`;
+}
+window.setPin=()=>{const p=$('#pin').value;if(p.length<4)return alert('الرقم قصير');store.set('parentPin',p);parentResults()};
+window.openParent=()=>{if($('#pin').value!==store.get('parentPin',''))return alert('الرقم السري غلط');parentResults()};
+function parentResults(){const rs=store.get('results',[]);app.innerHTML=`<section class="card"><h2>نتائج عبدالرحمن</h2>${rs.length?rs.map((r,i)=>`<p><b>${esc(r.title)}</b> — ${new Date(r.date).toLocaleString('ar-EG')} — MCQ ${r.mcqCorrect}/${r.mcqTotal} <button onclick="parentDetail(${i})">مراجعة وتصحيح المقالي</button></p>`).join(''):'<p>لسه مفيش نتائج على الجهاز ده.</p>'}<button class="secondary" onclick="home()">الرئيسية</button></section>`}
+window.parentDetail=i=>{const r=store.get('results',[])[i];const essays=r.questions.filter(q=>q.type!=='mcq');const ok=essays.filter(q=>r.grades[q.id]?.ok).length;app.innerHTML=`<section class="card"><h2>${esc(r.title)}</h2><p>MCQ: ${r.mcqCorrect}/${r.mcqTotal} • مقالي تقديري: ${ok}/${essays.length}</p><p class="meta">تصحيح محلي بقواعد مطابقة كلمات وأرقام، مش ذكاء اصطناعي. عدّل أي حكم بنفسك.</p>${r.questions.map(q=>{const g=r.grades[q.id];return `<div class="card"><p><b>${esc(q.text)}</b></p><p>إجابة عبدالرحمن: ${esc(r.answers[q.id]||'—')}</p><p>نموذج الإجابة: ${esc(q.answer)}</p>${q.type==='mcq'?`<p class="${r.answers[q.id]===q.answer?'ok':'bad'}">${r.answers[q.id]===q.answer?'صح':'غلط'}</p>`:`<p class="${g?.ok?'ok':'bad'}">${g?.ok?'صح':'غلط'} — ${esc(g?.reason||'')}</p><button onclick="override(${i},'${q.id}',true)">صح</button><button class="warn" onclick="override(${i},'${q.id}',false)">غلط</button>`}</div>`}).join('')}<button class="secondary" onclick="parentResults()">كل النتائج</button></section>`};
+window.override=(i,id,ok)=>{const rs=store.get('results',[]);rs[i].grades[id]={ok,reason:'تعديل يدوي من محمد'};store.set('results',rs);parentDetail(i)};
+document.getElementById('parentBtn').onclick=parent;
+document.getElementById('shareBtn').onclick=async()=>{const data={title:'مراجعة عبدالرحمن',text:'نموذج مراجعة عبدالرحمن',url:location.href};if(navigator.share)await navigator.share(data);else window.open('https://wa.me/?text='+encodeURIComponent(data.text+' '+data.url),'_blank')};
+home();
